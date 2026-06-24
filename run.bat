@@ -1,0 +1,3 @@
+@echo off
+echo Starting Bill Splitter...
+streamlit run bill_splitter_v2.py

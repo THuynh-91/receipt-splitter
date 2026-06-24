@@ -1,0 +1,7 @@
+# Minimal requirements for FREE mode
+streamlit>=1.32.0
+pillow>=10.0.0
+
+# Optional - only needed for API modes
+# anthropic>=0.18.0  # For Claude API mode
+# openai>=1.0.0      # For GPT-4 Vision mode
