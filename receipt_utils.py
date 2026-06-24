@@ -9,35 +9,65 @@ front-ends (bill_splitter.py and bill_splitter_v2.py).
 import json
 import re
 
+# Maximum quantity we will expand a single line item into. Protects against a
+# bad model output (e.g. quantity = 99999 or a misread price scanned as a
+# count) blowing up memory by creating an enormous item list.
+MAX_QUANTITY = 100
+
+
+def round_currency(value, default=0.0):
+    """Round a value to 2 decimal places, coercing junk to ``default``.
+
+    Centralises currency rounding so prices stay consistent (and free of
+    floating-point noise like ``3.3300000000000005``) everywhere.
+    """
+    return round(_coerce_float(value, default), 2)
+
 
 def extract_json_object(response_text):
     """Pull a JSON object out of a model response.
 
-    Models often wrap JSON in markdown code fences or surround it with prose.
-    This strips fences and slices from the first ``{`` to the last ``}``.
+    Models often wrap JSON in markdown code fences (optionally tagged with a
+    language like ```json) or surround it with prose. This strips any fences and
+    slices from the first ``{`` to the last ``}``.
 
     Returns the cleaned JSON substring (which may still be invalid JSON; the
-    caller is responsible for ``json.loads`` + error handling).
+    caller is responsible for ``json.loads`` + error handling). Never raises.
     """
-    if response_text is None:
+    try:
+        if response_text is None:
+            return ""
+
+        text = str(response_text).strip()
+
+        # Remove markdown code fences if present. Handles multiple fences,
+        # leading/trailing whitespace, and an optional language tag on the
+        # opening fence (```json, ``` JSON, etc.). We scan every fenced/loose
+        # segment and keep the first one that looks like a JSON object.
+        if "```" in text:
+            parts = text.split("```")
+            for part in parts:
+                candidate = part.strip()
+                if not candidate:
+                    continue
+                # Drop a leading language tag (e.g. "json\n{...}").
+                candidate = re.sub(
+                    r'^[a-zA-Z][a-zA-Z0-9_+-]*\s*[\r\n]+', '', candidate
+                ).strip()
+                # Also handle a bare leading "json" with no newline.
+                candidate = re.sub(r'^json\b\s*', '', candidate, count=1).strip()
+                if candidate.startswith("{"):
+                    text = candidate
+                    break
+
+        start = text.find("{")
+        end = text.rfind("}") + 1
+        if start != -1 and end > start:
+            text = text[start:end]
+        return text
+    except Exception:
+        # Defensive: extraction must never throw; the caller validates JSON.
         return ""
-
-    text = str(response_text).strip()
-
-    # Remove markdown code fences if present.
-    if "```" in text:
-        parts = text.split("```")
-        for part in parts:
-            candidate = part.strip()
-            if candidate.startswith("{") or candidate.startswith("json"):
-                text = candidate.replace("json", "", 1).strip()
-                break
-
-    start = text.find("{")
-    end = text.rfind("}") + 1
-    if start != -1 and end > start:
-        text = text[start:end]
-    return text
 
 
 def detect_quantity_from_name(name):
@@ -98,6 +128,10 @@ def parse_receipt_data(data, detect_from_name=True):
     ``data`` is the dict produced by ``json.loads`` of a model response. Items
     with quantity > 1 are split into individual unit-priced entries.
 
+    Negative prices are clamped to 0 (a receipt line item cannot cost less than
+    nothing). Quantities are capped at ``MAX_QUANTITY`` (100) so a bad/garbled
+    model output cannot create an enormous item list.
+
     Returns ``(items, receipt_total)``.
 
     Raises ``ValueError`` if ``data`` is not a mapping with an ``items`` list.
@@ -109,7 +143,10 @@ def parse_receipt_data(data, detect_from_name=True):
     if not isinstance(raw_items, list):
         raise ValueError("'items' must be a list.")
 
-    receipt_total = _coerce_float(data.get("subtotal", data.get("total", 0)))
+    receipt_total = round_currency(data.get("subtotal", data.get("total", 0)))
+    # A receipt total cannot be negative; clamp so downstream math is sane.
+    if receipt_total < 0:
+        receipt_total = 0.0
 
     items = []
     for raw in raw_items:
@@ -118,17 +155,26 @@ def parse_receipt_data(data, detect_from_name=True):
         item_name = raw.get("name", "Unknown Item")
         if item_name is None or str(item_name).strip() == "":
             item_name = "Unknown Item"
-        total_price = _coerce_float(raw.get("price", 0))
+        total_price = round_currency(raw.get("price", 0))
+        # Clamp negative prices to 0 - a line item can't cost less than nothing.
+        if total_price < 0:
+            total_price = 0.0
         quantity = _coerce_int(raw.get("quantity", 1), default=1)
         if quantity < 1:
             quantity = 1
+        # Cap quantity so a garbled model output (e.g. 99999) can't create an
+        # absurdly large item list.
+        if quantity > MAX_QUANTITY:
+            quantity = MAX_QUANTITY
 
         # Fallback: try to recover a quantity the model may have missed.
         if quantity == 1 and detect_from_name:
             quantity = detect_quantity_from_name(item_name)
+            if quantity > MAX_QUANTITY:
+                quantity = MAX_QUANTITY
 
         if quantity > 1 and total_price > 0:
-            price_per_item = round(total_price / quantity, 2)
+            price_per_item = round_currency(total_price / quantity)
             clean = clean_item_name(item_name)
             for _ in range(quantity):
                 items.append({"name": clean, "price": price_per_item})
@@ -143,8 +189,10 @@ def fill_missing_prices(items, receipt_total):
 
     Mutates and returns ``items``. Prices that are 0 are treated as missing and
     share the remaining amount (``receipt_total`` minus the sum of known prices)
-    evenly. No-ops when there is nothing to fill or no total to work with.
+    evenly. No-ops when there is nothing to fill, no (or a negative) total to
+    work with.
     """
+    receipt_total = _coerce_float(receipt_total)
     if not items or receipt_total <= 0:
         return items
 
@@ -158,7 +206,7 @@ def fill_missing_prices(items, receipt_total):
     if remaining <= 0:
         return items
 
-    per_unknown = round(remaining / len(no_price), 2)
+    per_unknown = round_currency(remaining / len(no_price))
     for it in no_price:
         it["price"] = per_unknown
     return items
