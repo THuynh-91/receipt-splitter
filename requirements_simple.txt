@@ -1,0 +1,10 @@
+# Minimal requirements for FREE manual-paste mode (no API key needed)
+streamlit>=1.32.0
+pillow>=10.0.0
+
+# Optional: run the unit tests with `pytest`
+# pytest>=8.0.0
+
+# Optional: API modes (install if you want automated receipt reading)
+# anthropic>=0.18.0  # Claude API mode
+# openai>=1.0.0      # GPT-4 Vision mode
