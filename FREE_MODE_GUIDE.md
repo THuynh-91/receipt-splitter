@@ -11,7 +11,7 @@ You don't need an API key! Just use Claude.ai or ChatGPT's free web interface.
    streamlit run bill_splitter_v2.py
    ```
 
-2. **Select "FREE - Manual" mode** at the top
+2. **Select the "FREE - Manual (paste from Claude.ai or ChatGPT)" mode** at the top
 
 3. **Upload your receipt** in the app
 
@@ -49,9 +49,11 @@ You don't need an API key! Just use Claude.ai or ChatGPT's free web interface.
 
 8. **Paste it into the app** in the "Paste JSON here" box
 
-9. **Click "Load Items"**
+9. **Click "Load Items"** — items with a quantity greater than 1 are split into
+   individual unit-priced entries (e.g. 3 burgers at $60 become three $20 items)
 
-10. **Assign items to people** by clicking the person buttons
+10. **Assign items to people** by clicking the person buttons. Add any shared
+    items (split evenly), then read the per-person Final Breakdown.
 
 11. **Done!**
 
