@@ -4,6 +4,8 @@ import base64
 import io
 import json
 
+from receipt_utils import parse_receipt_json
+
 # Try to import APIs (optional)
 try:
     import anthropic
@@ -108,7 +110,13 @@ st.subheader("📸 Upload Receipt")
 uploaded_file = st.file_uploader("Drop receipt here", type=['png', 'jpg', 'jpeg', 'webp'])
 
 if uploaded_file:
-    image = Image.open(uploaded_file)
+    try:
+        image = Image.open(uploaded_file)
+        image.load()
+    except Exception as e:
+        st.error(f"Could not read that image file: {e}")
+        st.info("Please upload a valid PNG, JPG, JPEG, or WEBP image.")
+        st.stop()
 
     # MODE 1: Manual / Free
     if "FREE" in mode:
@@ -131,27 +139,19 @@ if uploaded_file:
             json_input = st.text_area("Paste JSON here", height=200, placeholder='{"items": [...], "subtotal": 0}')
 
             if st.button("✅ Load Items", type="primary"):
-                try:
-                    data = json.loads(json_input)
-                    raw_items = data.get("items", [])
-
-                    # Split by quantity
-                    for item in raw_items:
-                        name = item.get("name", "Item")
-                        price = item.get("price", 0)
-                        qty = item.get("quantity", 1)
-
-                        if qty > 1 and price > 0:
-                            per_item = round(price / qty, 2)
-                            for _ in range(qty):
-                                st.session_state.unassigned_items.append({"name": name, "price": per_item})
+                if not json_input or not json_input.strip():
+                    st.warning("Please paste the JSON response first.")
+                else:
+                    try:
+                        items, _ = parse_receipt_json(json_input)
+                        if not items:
+                            st.warning("No items found in that JSON.")
                         else:
-                            st.session_state.unassigned_items.append({"name": name, "price": price})
-
-                    st.success(f"✅ Loaded {len(st.session_state.unassigned_items)} items!")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Error: {e}")
+                            st.session_state.unassigned_items.extend(items)
+                            st.success(f"✅ Loaded {len(items)} items!")
+                            st.rerun()
+                    except ValueError as e:
+                        st.error(f"Could not read that JSON: {e}")
 
     # MODE 2: Claude API
     elif "Claude API" in mode:
@@ -189,34 +189,19 @@ if uploaded_file:
                                 }]
                             )
 
-                            response_text = message.content[0].text.strip()
-                            if "```" in response_text:
-                                response_text = response_text.split("```")[1].replace("json", "").strip()
-                            start = response_text.find("{")
-                            end = response_text.rfind("}") + 1
-                            if start != -1 and end > start:
-                                response_text = response_text[start:end]
+                            response_text = message.content[0].text
+                            items, _ = parse_receipt_json(response_text)
+                            if not items:
+                                st.warning("No items found on the receipt.")
+                            else:
+                                st.session_state.unassigned_items.extend(items)
+                                st.success(f"✅ Found {len(items)} items!")
+                                st.rerun()
 
-                            data = json.loads(response_text)
-                            raw_items = data.get("items", [])
-
-                            for item in raw_items:
-                                name = item.get("name", "Item")
-                                price = item.get("price", 0)
-                                qty = item.get("quantity", 1)
-
-                                if qty > 1 and price > 0:
-                                    per_item = round(price / qty, 2)
-                                    for _ in range(qty):
-                                        st.session_state.unassigned_items.append({"name": name, "price": per_item})
-                                else:
-                                    st.session_state.unassigned_items.append({"name": name, "price": price})
-
-                            st.success(f"✅ Found {len(st.session_state.unassigned_items)} items!")
-                            st.rerun()
-
+                        except ValueError as e:
+                            st.error(f"Could not parse the receipt: {e}")
                         except Exception as e:
-                            st.error(f"Error: {e}")
+                            st.error(f"Error reading receipt: {e}")
 
     # MODE 3: GPT-4 Vision
     elif "GPT-4" in mode:
@@ -254,34 +239,19 @@ if uploaded_file:
                                 max_tokens=2048
                             )
 
-                            response_text = response.choices[0].message.content.strip()
-                            if "```" in response_text:
-                                response_text = response_text.split("```")[1].replace("json", "").strip()
-                            start = response_text.find("{")
-                            end = response_text.rfind("}") + 1
-                            if start != -1 and end > start:
-                                response_text = response_text[start:end]
+                            response_text = response.choices[0].message.content
+                            items, _ = parse_receipt_json(response_text)
+                            if not items:
+                                st.warning("No items found on the receipt.")
+                            else:
+                                st.session_state.unassigned_items.extend(items)
+                                st.success(f"✅ Found {len(items)} items!")
+                                st.rerun()
 
-                            data = json.loads(response_text)
-                            raw_items = data.get("items", [])
-
-                            for item in raw_items:
-                                name = item.get("name", "Item")
-                                price = item.get("price", 0)
-                                qty = item.get("quantity", 1)
-
-                                if qty > 1 and price > 0:
-                                    per_item = round(price / qty, 2)
-                                    for _ in range(qty):
-                                        st.session_state.unassigned_items.append({"name": name, "price": per_item})
-                                else:
-                                    st.session_state.unassigned_items.append({"name": name, "price": price})
-
-                            st.success(f"✅ Found {len(st.session_state.unassigned_items)} items!")
-                            st.rerun()
-
+                        except ValueError as e:
+                            st.error(f"Could not parse the receipt: {e}")
                         except Exception as e:
-                            st.error(f"Error: {e}")
+                            st.error(f"Error reading receipt: {e}")
 
 st.divider()
 

@@ -1,13 +1,38 @@
 import streamlit as st
-import ollama
 import os
-from PIL import Image, ImageEnhance, ImageFilter
 import base64
 import io
 import json
 import re
-import numpy as np
-import cv2
+
+from PIL import Image
+
+from receipt_utils import (
+    extract_json_object,
+    parse_receipt_data,
+    fill_missing_prices,
+)
+
+# Optional heavy / external dependencies. Import defensively so the app can
+# still load (and show a helpful message) when a backend is not installed.
+try:
+    import ollama
+    HAS_OLLAMA = True
+except ImportError:
+    HAS_OLLAMA = False
+
+try:
+    import anthropic
+    HAS_ANTHROPIC = True
+except ImportError:
+    HAS_ANTHROPIC = False
+
+try:
+    import numpy as np
+    import cv2
+    HAS_CV2 = True
+except ImportError:
+    HAS_CV2 = False
 
 
 # Page config
@@ -158,7 +183,21 @@ if 'debug_mode' not in st.session_state:
 
 # Image preprocessing function
 def preprocess_receipt_image(image):
-    """Enhance receipt image for better OCR accuracy"""
+    """Enhance receipt image for better OCR accuracy.
+
+    Returns the original image unchanged if OpenCV/NumPy are unavailable or if
+    processing fails for any reason, so a bad image never crashes the app.
+    """
+    if not HAS_CV2:
+        return image
+    try:
+        return _preprocess_receipt_image_cv2(image)
+    except Exception:
+        # Fall back to the original image rather than crashing on odd inputs.
+        return image
+
+
+def _preprocess_receipt_image_cv2(image):
     # Convert PIL to OpenCV format
     img_array = np.array(image)
 
@@ -234,7 +273,9 @@ with col1:
             st.markdown("Run this command in your terminal to download the model before using it.")
 
 with col2:
-    enhance_image = st.checkbox("Enhance Image", value=True, help="Improve contrast and sharpness for better OCR")
+    enhance_image = st.checkbox("Enhance Image", value=HAS_CV2, disabled=not HAS_CV2,
+                                help="Improve contrast and sharpness for better OCR"
+                                     + ("" if HAS_CV2 else " (install opencv-python to enable)"))
 
 with col3:
     debug_mode = st.checkbox("Debug Mode", value=False, help="Show raw model output for troubleshooting")
@@ -249,9 +290,18 @@ uploaded_file = st.file_uploader("Drop your receipt image here", type=['png', 'j
 if uploaded_file:
     col1, col2 = st.columns([1, 1])
 
-    with col1:
+    # Validate the upload before doing anything else so a corrupt or
+    # unsupported file shows a friendly message instead of crashing.
+    original_image = None
+    try:
         original_image = Image.open(uploaded_file)
+        original_image.load()  # force decode now to surface truncation errors
+    except Exception as e:
+        st.error(f"❌ Could not read that image file: {e}")
+        st.info("Please upload a valid PNG, JPG, JPEG, or WEBP image.")
 
+    if original_image is not None:
+      with col1:
         # Apply preprocessing if enabled
         if enhance_image:
             processed_image = preprocess_receipt_image(original_image)
@@ -262,15 +312,20 @@ if uploaded_file:
             processed_image = original_image
             st.image(original_image, caption="Original Receipt", use_container_width=True)
 
-    with col2:
+      with col2:
         # Check if we can proceed
         can_parse = True
-        if model_type == "Anthropic Claude (API)" and (not HAS_ANTHROPIC or not anthropic_key):
-            can_parse = False
-            if not HAS_ANTHROPIC:
-                st.warning("⚠️ Install anthropic: `pip install anthropic`")
-            elif not anthropic_key:
-                st.warning("⚠️ Please enter your Anthropic API key")
+        if model_type == "Anthropic Claude (API)":
+            if not HAS_ANTHROPIC or not anthropic_key:
+                can_parse = False
+                if not HAS_ANTHROPIC:
+                    st.warning("⚠️ Install anthropic: `pip install anthropic`")
+                elif not anthropic_key:
+                    st.warning("⚠️ Please enter your Anthropic API key")
+        else:  # Ollama (Local)
+            if not HAS_OLLAMA:
+                can_parse = False
+                st.warning("⚠️ Install ollama: `pip install ollama` (and run `ollama serve`)")
 
         if can_parse and st.button("🤖 Parse Receipt with AI", type="primary", use_container_width=True):
             with st.spinner(f"Analyzing receipt with {model_name}..."):
@@ -366,77 +421,23 @@ Now extract from the receipt:"""
                         )
                         response_text = message.content[0].text.strip()
 
-                    # Parse response
-                    # Remove markdown code blocks if present
-                    if response_text.startswith("```"):
-                        lines = response_text.split("```")
-                        for line in lines:
-                            if line.strip().startswith("{") or line.strip().startswith("json"):
-                                response_text = line.replace("json", "").strip()
-                                break
+                    # Parse response using shared, tested helpers.
+                    response_text = extract_json_object(response_text)
 
-                    # Try to find JSON in the response
-                    start_idx = response_text.find("{")
-                    end_idx = response_text.rfind("}") + 1
-                    if start_idx != -1 and end_idx > start_idx:
-                        response_text = response_text[start_idx:end_idx]
+                    try:
+                        data = json.loads(response_text)
+                    except (json.JSONDecodeError, TypeError):
+                        st.error("❌ The AI did not return valid JSON. Try again or switch providers.")
+                        if st.session_state.debug_mode:
+                            with st.expander("🔍 Debug: Raw AI Response"):
+                                st.code(response_text or "No response")
+                        st.stop()
 
-                    data = json.loads(response_text)
-                    raw_items = data.get("items", [])
-                    receipt_total = data.get("subtotal", data.get("total", 0))
+                    items, receipt_total = parse_receipt_data(data)
+                    items = fill_missing_prices(items, receipt_total)
 
-                    # Process quantities - split items with quantity > 1 into individual items
-                    items = []
-                    for item in raw_items:
-                        quantity = item.get("quantity", 1)
-                        total_price = item.get("price", 0)
-                        item_name = item.get("name", "Unknown Item")
-
-                        # Fallback: Try to extract quantity from name if model missed it
-                        if quantity == 1:
-                            # Check for patterns like "3 Burger", "2x Fries", "Coke x2"
-                            match = re.match(r'^(\d+)\s*x?\s+', item_name)  # "3 Burger" or "3x Burger"
-                            if not match:
-                                match = re.search(r'\s*x\s*(\d+)$', item_name)  # "Burger x 3"
-                            if match:
-                                quantity = int(match.group(1))
-                                if quantity > 1:
-                                    st.warning(f"⚠️ Detected quantity {quantity} from item name: '{item_name}' - AI missed it!")
-
-                        # If quantity > 1, split into individual items
-                        if quantity > 1 and total_price > 0:
-                            price_per_item = round(total_price / quantity, 2)
-                            # Remove quantity indicators from name
-                            clean_name = item_name
-                            # Remove patterns like "3 ", "x3", "3x", " x 3" from the name
-                            clean_name = re.sub(r'^\d+\s*x?\s*', '', clean_name)  # "3 Burger" or "3x Burger"
-                            clean_name = re.sub(r'\s*x\s*\d+$', '', clean_name)   # "Burger x 3"
-                            clean_name = re.sub(r'^\d+\s+', '', clean_name)       # "3 Burger"
-
-                            # Add individual items
-                            for _ in range(quantity):
-                                items.append({
-                                    "name": clean_name.strip(),
-                                    "price": price_per_item
-                                })
-                        else:
-                            # Single item or quantity = 1
-                            items.append({
-                                "name": item_name,
-                                "price": total_price
-                            })
-
-                    # Smart price calculation for missing prices
-                    items_with_no_price = [item for item in items if item.get("price", 0) == 0]
-                    items_with_price = [item for item in items if item.get("price", 0) > 0]
-
-                    if items_with_no_price and receipt_total > 0:
-                        sum_of_known_prices = sum(item["price"] for item in items_with_price)
-                        remaining_amount = receipt_total - sum_of_known_prices
-                        price_per_unknown = remaining_amount / len(items_with_no_price) if items_with_no_price else 0
-
-                        for item in items_with_no_price:
-                            item["price"] = round(price_per_unknown, 2)
+                    if not items:
+                        st.warning("⚠️ No items were found on this receipt. Try a clearer image or add items manually.")
 
                     # Debug mode - show raw response
                     if st.session_state.debug_mode:

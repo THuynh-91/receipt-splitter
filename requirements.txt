@@ -1,9 +1,16 @@
 streamlit>=1.32.0
-ollama>=0.1.0
 pillow>=10.0.0
 requests>=2.31.0
+
+# OCR image enhancement (bill_splitter.py "Enhance Image" option).
+# Optional: the app falls back to the original image if these are missing.
 opencv-python>=4.8.0
 numpy>=1.24.0
 
-# Optional: For better accuracy with Anthropic Claude
-anthropic>=0.18.0
+# AI provider backends (each optional; the app detects what is installed).
+ollama>=0.1.0          # Local models (bill_splitter.py)
+anthropic>=0.18.0      # Anthropic Claude API
+openai>=1.0.0          # GPT-4 Vision API (bill_splitter_v2.py)
+
+# Testing
+pytest>=8.0.0
