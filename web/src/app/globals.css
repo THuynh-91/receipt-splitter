@@ -1,0 +1,32 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+/* App palette: deep slate + teal/emerald accent. Distinct from any warm theme. */
+body {
+  background:
+    radial-gradient(1200px 600px at 15% -10%, rgba(20, 184, 166, 0.18), transparent 60%),
+    radial-gradient(1000px 500px at 95% 0%, rgba(99, 102, 241, 0.16), transparent 55%),
+    #020617;
+}
+
+::selection {
+  background: rgba(20, 184, 166, 0.35);
+}
+
+/* Subtle scrollbar */
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.4);
+}
